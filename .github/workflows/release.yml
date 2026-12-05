@@ -84,7 +84,21 @@ jobs:
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             TAG="${{ github.event.inputs.tag }}"
           fi
+          cat > release_footer.md <<'EOF'
+
+          ---
+
+          ## System Dependencies (Required)
+
+          `syncthing v1.30.0` and portable `mpv v0.42.0` are **already bundled** inside the binary (`glibc >= 2.35` required). Install system GTK 3 / WebKitGTK 4.1 runtime libraries if not already present:
+
+          - **Ubuntu / Debian / Raspberry Pi OS**: `sudo apt update && sudo apt install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1`
+          - **Fedora**: `sudo dnf install -y webkit2gtk4.1 libappindicator-gtk3`
+          - **Arch Linux**: `sudo pacman -S --needed webkit2gtk-4.1 libayatana-appindicator`
+          - **GNOME**: For the status bar tray menu on vanilla GNOME, install the *AppIndicator and KStatusNotifierItem Support* extension (without it, closing exits cleanly and `Ctrl+,` opens Settings).
+          EOF
           gh release create "$TAG" artifacts/* \
             --repo "${{ github.repository }}" \
             --title "UGREEN NAS Linux $TAG" \
-            --generate-notes
+            --generate-notes \
+            --notes-file release_footer.md
