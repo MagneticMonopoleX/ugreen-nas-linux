@@ -1,6 +1,6 @@
-# UGREEN NAS Linux
+# UGREEN NAS Linux Client
 
-Open-source, native Linux desktop client for **UGREEN NAS (UGOS Pro)** written in Rust, re-hosting the exact UGOS Pro desktop frontend without Python or Wine.
+Unofficial, open-source, native Linux desktop client for **UGREEN NAS (UGOS Pro)** written in Rust, re-hosting the exact UGOS Pro desktop frontend without Python or Wine.
 
 ## Features
 
