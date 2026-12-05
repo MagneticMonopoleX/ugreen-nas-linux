@@ -85,5 +85,6 @@ jobs:
             TAG="${{ github.event.inputs.tag }}"
           fi
           gh release create "$TAG" artifacts/* \
+            --repo "${{ github.repository }}" \
             --title "UGREEN NAS Linux $TAG" \
             --generate-notes
