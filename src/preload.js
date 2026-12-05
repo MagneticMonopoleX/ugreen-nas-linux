@@ -743,6 +743,16 @@
       },
       true
     );
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === ",") {
+          e.preventDefault();
+          ipcRenderer.send("system", "openSettings");
+        }
+      },
+      true
+    );
   })();
 
   async function runTransfer(kind, opts, shouldContinueFn, progressFn) {

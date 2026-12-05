@@ -200,7 +200,21 @@ impl DesktopBridge {
                         .output()
                         .ok()
                         .and_then(|o| String::from_utf8(o.stdout).ok())
-                        .and_then(|s| s.lines().last().and_then(|l| l.trim().parse::<u64>().ok()));
+                        .and_then(|s| s.lines().last().and_then(|l| l.trim().parse::<u64>().ok()))
+                        .or_else(|| {
+                            Command::new("df")
+                                .args(["-kP", &check_path])
+                                .output()
+                                .ok()
+                                .and_then(|o| String::from_utf8(o.stdout).ok())
+                                .and_then(|s| {
+                                    s.lines()
+                                        .nth(1)
+                                        .and_then(|l| l.split_whitespace().nth(3))
+                                        .and_then(|v| v.parse::<u64>().ok())
+                                        .map(|kb| kb.saturating_mul(1024))
+                                })
+                        });
                     if let Some(free) = free_bytes {
                         return json!({"ok": true, "data": {"free": free}});
                     }
@@ -315,6 +329,12 @@ impl DesktopBridge {
             "setAutoStart" => {
                 let enabled = payload.as_bool().unwrap_or(false);
                 let _ = set_autostart_enabled(enabled);
+                json!(true)
+            }
+            "openSettings" => {
+                if let Some(ref handle) = *self.app_handle.lock().unwrap() {
+                    Self::open_settings_window(handle);
+                }
                 json!(true)
             }
             "download" => {

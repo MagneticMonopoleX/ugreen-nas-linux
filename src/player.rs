@@ -421,6 +421,25 @@ pub fn bundled_mpv_config_args(configured_path: &str) -> Vec<String> {
     }
 }
 
+pub fn has_vulkan_icd() -> bool {
+    if let Ok(v) = std::env::var("VK_ICD_FILENAMES") {
+        if !v.trim().is_empty() {
+            return true;
+        }
+    }
+    for dir in ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/run/opengl-driver/share/vulkan/icd.d"] {
+        if let Ok(entries) = fs::read_dir(dir) {
+            if entries
+                .flatten()
+                .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn send_mpv_ipc(sock_path: &str, cmd: Value) -> Option<Value> {
     let mut stream = UnixStream::connect(sock_path).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
@@ -577,8 +596,10 @@ impl NativeVideoPlayer {
             .arg("--demuxer-max-bytes=150MiB")
             .arg("--demuxer-readahead-secs=20");
 
-        if cfg_snapshot.hdr_enabled {
+        if cfg_snapshot.hdr_enabled && has_vulkan_icd() {
             cmd.args(["--vo=gpu-next", "--gpu-api=vulkan", "--target-colorspace-hint=yes"]);
+        } else {
+            cmd.arg("--vo=gpu");
         }
         if active_item.watched_time > 5.0 {
             cmd.arg(format!("--start={}", active_item.watched_time as u64));

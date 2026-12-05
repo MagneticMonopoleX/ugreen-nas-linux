@@ -196,6 +196,78 @@ async fn pick_mpv_config(dir_mode: bool) -> Option<String> {
     .flatten()
 }
 
+fn install_desktop_entry() -> Result<std::path::PathBuf, String> {
+    let icon_dir = dirs::data_local_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("icons")
+        .join("hicolor")
+        .join("256x256")
+        .join("apps");
+    std::fs::create_dir_all(&icon_dir).map_err(|e| e.to_string())?;
+    let icon_path = icon_dir.join("ugreen-nas-linux.png");
+    std::fs::write(&icon_path, include_bytes!("../icons/icon.png")).map_err(|e| e.to_string())?;
+
+    let apps_dir = dirs::data_local_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("applications");
+    std::fs::create_dir_all(&apps_dir).map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "ugreen-nas-linux".to_string());
+    let desktop_path = apps_dir.join("ugreen-nas-linux.desktop");
+    let desktop = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=UGREEN NAS Linux\n\
+         Comment=Native Linux desktop client for UGREEN NAS\n\
+         Exec={exe}\n\
+         Icon={}\n\
+         Terminal=false\n\
+         Categories=Network;FileTransfer;AudioVideo;\n\
+         StartupWMClass=com.ugreen.nas.linux\n",
+        icon_path.display()
+    );
+    std::fs::write(&desktop_path, desktop).map_err(|e| e.to_string())?;
+    Ok(desktop_path)
+}
+
+fn has_status_notifier_watcher() -> bool {
+    let gdbus_ok = std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.NameHasOwner",
+            "org.kde.StatusNotifierWatcher",
+        ])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.contains("true"))
+        .unwrap_or(false);
+    if gdbus_ok {
+        return true;
+    }
+    std::process::Command::new("dbus-send")
+        .args([
+            "--session",
+            "--print-reply",
+            "--dest=org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.NameHasOwner",
+            "string:org.kde.StatusNotifierWatcher",
+        ])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.contains("boolean true"))
+        .unwrap_or(false)
+}
+
 fn handle_cli_flags(cfg: &mut AppConfig) -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -209,6 +281,8 @@ fn handle_cli_flags(cfg: &mut AppConfig) -> Option<i32> {
                        --discover           Scan LAN for UGREEN NAS devices\n  \
                        --wol <MAC>          Send Wake-on-LAN packet\n  \
                        --no-hdr             Disable mpv Vulkan HDR flag\n  \
+                       --no-dmabuf          Disable WebKitGTK DMA-BUF renderer (for Wayland/GPU quirks)\n  \
+                       --install-desktop    Install .desktop launcher & icon into ~/.local/share\n  \
                        --syncthing-status   Check native Linux Syncthing availability"
                 );
                 return Some(0);
@@ -238,10 +312,21 @@ fn handle_cli_flags(cfg: &mut AppConfig) -> Option<i32> {
                     println!("Syncthing found: {} (port {})", bin.display(), cfg.syncthing_port);
                     return Some(0);
                 }
-                println!("Syncthing not installed (install via: sudo dnf install syncthing).");
+                println!("Syncthing not installed (install via package manager or scripts/fetch-syncthing.sh).");
                 return Some(1);
             }
+            "--install-desktop" => match install_desktop_entry() {
+                Ok(p) => {
+                    println!("Installed desktop entry: {}", p.display());
+                    return Some(0);
+                }
+                Err(e) => {
+                    eprintln!("Failed installing desktop entry: {e}");
+                    return Some(1);
+                }
+            },
             "--no-hdr" => cfg.hdr_enabled = false,
+            "--no-dmabuf" => std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
             "--url" => {
                 if let Some(u) = args.get(i + 1) {
                     cfg.add_saved_url(u);
@@ -317,7 +402,7 @@ fn main() {
                 .initialization_script_for_all_frames(include_str!("preload.js"))
                 .build()?;
 
-            // Windows-style tray menu: Open UGREEN NAS, Settings, Quit
+            // Windows-style tray menu: Open UGREEN NAS, Settings, Quit (non-fatal if DE lacks tray)
             let show_item = MenuItem::with_id(app, "show", "Open UGREEN NAS", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
             let sep_item = PredefinedMenuItem::separator(app)?;
@@ -326,7 +411,7 @@ fn main() {
 
             let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             let bridge_tray = bridge_setup.clone();
-            let _tray = TrayIconBuilder::new()
+            if let Err(e) = TrayIconBuilder::new()
                 .icon(tray_icon)
                 .menu(&tray_menu)
                 .on_menu_event(move |app, ev| match ev.id.as_ref() {
@@ -360,7 +445,10 @@ fn main() {
                         }
                     }
                 })
-                .build(app)?;
+                .build(app)
+            {
+                eprintln!("[ugreen-nas-linux] tray icon unavailable: {e}");
+            }
 
             Ok(())
         })
@@ -368,7 +456,7 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     let minimize = cfg_arc.lock().unwrap().minimize_to_tray;
-                    if minimize {
+                    if minimize && has_status_notifier_watcher() {
                         api.prevent_close();
                         let _ = window.hide();
                     } else {
@@ -378,5 +466,5 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error running UGREEN NAS Tauri application");
+        .expect("error running UGREEN NAS Linux application");
 }
