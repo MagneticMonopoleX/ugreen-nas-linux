@@ -1,0 +1,382 @@
+//! Tauri v2 entry point for UGREEN NAS Linux desktop client.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bridge;
+mod config;
+mod discovery;
+mod player;
+mod proxy;
+mod syncthing;
+mod transport;
+
+use crate::bridge::{is_autostart_enabled, set_autostart_enabled, DesktopBridge};
+use crate::config::{frontend_cache_dir, load_config, normalize_nas_url, save_config, AppConfig};
+use crate::discovery::{discover_lan_nas, wake_on_lan, DiscoveredNas};
+use crate::player::{default_bundled_mpv_config_dir, ensure_embedded_mpv, find_path_mpv};
+use crate::proxy::LocalNasProxy;
+use crate::syncthing::find_syncthing_binary;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+
+struct AppState {
+    bridge: DesktopBridge,
+    proxy_port: u16,
+}
+
+#[derive(Debug, Serialize)]
+struct LauncherState {
+    config: AppConfig,
+    syncthing_bin: Option<String>,
+    system_mpv_path: Option<String>,
+    bundled_mpv_path: Option<String>,
+    default_bundled_mpv_config: String,
+    frontend_dir: String,
+    frontend_files: usize,
+    proxy_port: u16,
+    autostart: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigPatch {
+    nas_url: String,
+    verify_tls: bool,
+    player_backend: String,
+    hwdec: String,
+    custom_player_cmd: String,
+    #[serde(default = "default_mpv_source")]
+    mpv_source: String,
+    #[serde(default)]
+    bundled_mpv_config: String,
+    hdr_enabled: bool,
+    syncthing_enabled: bool,
+    #[serde(default = "default_true")]
+    minimize_to_tray: bool,
+    #[serde(default)]
+    autostart: Option<bool>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_mpv_source() -> String {
+    "path_fallback".to_string()
+}
+
+fn count_files(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            count += count_files(&p);
+        } else if p.is_file() {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn apply_patch(cfg: &mut AppConfig, patch: &ConfigPatch) {
+    if !patch.nas_url.trim().is_empty() {
+        cfg.add_saved_url(&patch.nas_url);
+    }
+    cfg.verify_tls = patch.verify_tls;
+    cfg.player_backend = patch.player_backend.clone();
+    cfg.hwdec = patch.hwdec.clone();
+    cfg.custom_player_cmd = patch.custom_player_cmd.clone();
+    cfg.mpv_source = if patch.mpv_source.trim().is_empty() {
+        default_mpv_source()
+    } else {
+        patch.mpv_source.clone()
+    };
+    cfg.bundled_mpv_config = patch.bundled_mpv_config.trim().to_string();
+    cfg.hdr_enabled = patch.hdr_enabled;
+    cfg.syncthing_enabled = patch.syncthing_enabled;
+    cfg.minimize_to_tray = patch.minimize_to_tray;
+}
+
+#[tauri::command]
+fn get_launcher_state(state: tauri::State<'_, AppState>) -> LauncherState {
+    let cfg = state.bridge.cfg.lock().unwrap().clone();
+    let st_bin = find_syncthing_binary(&cfg.syncthing_bin).map(|p| p.to_string_lossy().to_string());
+    let sys_mpv = find_path_mpv().map(|p| p.to_string_lossy().to_string());
+    let bun_mpv = ensure_embedded_mpv().map(|p| p.to_string_lossy().to_string());
+    let fdir = frontend_cache_dir();
+    LauncherState {
+        config: cfg,
+        syncthing_bin: st_bin,
+        system_mpv_path: sys_mpv,
+        bundled_mpv_path: bun_mpv,
+        default_bundled_mpv_config: default_bundled_mpv_config_dir().to_string_lossy().to_string(),
+        frontend_dir: fdir.to_string_lossy().to_string(),
+        frontend_files: count_files(&fdir),
+        proxy_port: state.proxy_port,
+        autostart: is_autostart_enabled(),
+    }
+}
+
+#[tauri::command]
+fn save_settings(patch: ConfigPatch, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if let Some(auto) = patch.autostart {
+        set_autostart_enabled(auto)?;
+    }
+    let mut cfg = state.bridge.cfg.lock().unwrap();
+    apply_patch(&mut cfg, &patch);
+    save_config(&cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn connect_nas(patch: ConfigPatch, app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let target = normalize_nas_url(&patch.nas_url);
+    if target.is_empty() {
+        return Err("Empty NAS URL".to_string());
+    }
+    if let Some(auto) = patch.autostart {
+        let _ = set_autostart_enabled(auto);
+    }
+    {
+        let mut cfg = state.bridge.cfg.lock().unwrap();
+        apply_patch(&mut cfg, &patch);
+        cfg.add_saved_url(&target);
+        save_config(&cfg).map_err(|e| e.to_string())?;
+    }
+    *state.bridge.upstream_url.lock().unwrap() = target;
+
+    if let Some(win) = app.get_webview_window("main") {
+        let dest = format!("http://127.0.0.1:{}/desktop/?os=ugospro", state.proxy_port);
+        win.eval(&format!("window.location.href='{dest}';"))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn discover_lan() -> Vec<DiscoveredNas> {
+    discover_lan_nas().await
+}
+
+#[tauri::command]
+fn clear_frontend_cache() -> Result<usize, String> {
+    let dir = frontend_cache_dir();
+    let removed = count_files(&dir);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+fn close_current_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pick_mpv_config(dir_mode: bool) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        let dlg = rfd::FileDialog::new().set_title("Select Bundled mpv Config");
+        if dir_mode {
+            dlg.pick_folder().map(|p| p.to_string_lossy().to_string())
+        } else {
+            dlg.add_filter("mpv config", &["conf"])
+                .pick_file()
+                .map(|p| p.to_string_lossy().to_string())
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn handle_cli_flags(cfg: &mut AppConfig) -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "ugreen-nas-linux — Open-source Linux client for UGREEN NAS\n\
+                     Options:\n  \
+                       --url <URL>          Connect to NAS URL directly\n  \
+                       --discover           Scan LAN for UGREEN NAS devices\n  \
+                       --wol <MAC>          Send Wake-on-LAN packet\n  \
+                       --no-hdr             Disable mpv Vulkan HDR flag\n  \
+                       --syncthing-status   Check native Linux Syncthing availability"
+                );
+                return Some(0);
+            }
+            "--discover" => {
+                let rt = tokio::runtime::Runtime::new().ok()?;
+                let list = rt.block_on(discover_lan_nas());
+                if list.is_empty() {
+                    println!("No UGREEN NAS devices found on local LAN.");
+                    return Some(1);
+                }
+                for d in list {
+                    println!("{}  ({})", d.url, d.name);
+                }
+                return Some(0);
+            }
+            "--wol" => {
+                if let Some(mac) = args.get(i + 1) {
+                    let ok = wake_on_lan(mac);
+                    println!("Wake-on-LAN -> {mac}: {}", if ok { "OK" } else { "FAILED" });
+                    return Some(if ok { 0 } else { 1 });
+                }
+                return Some(2);
+            }
+            "--syncthing-status" => {
+                if let Some(bin) = find_syncthing_binary(&cfg.syncthing_bin) {
+                    println!("Syncthing found: {} (port {})", bin.display(), cfg.syncthing_port);
+                    return Some(0);
+                }
+                println!("Syncthing not installed (install via: sudo dnf install syncthing).");
+                return Some(1);
+            }
+            "--no-hdr" => cfg.hdr_enabled = false,
+            "--url" => {
+                if let Some(u) = args.get(i + 1) {
+                    cfg.add_saved_url(u);
+                    let _ = save_config(cfg);
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn main() {
+    let mut cfg = load_config();
+    if let Some(code) = handle_cli_flags(&mut cfg) {
+        std::process::exit(code);
+    }
+
+    let initial_url = cfg.nas_url.clone();
+    let cfg_arc = Arc::new(Mutex::new(cfg));
+    let upstream_arc = Arc::new(Mutex::new(initial_url.clone()));
+    let proxy_base_arc = Arc::new(Mutex::new(String::new()));
+    let (event_tx, _) = tokio::sync::broadcast::channel::<(String, Value)>(256);
+    let (prog_tx, _) = tokio::sync::broadcast::channel::<(String, u64)>(256);
+
+    let bridge = DesktopBridge::new(
+        Arc::clone(&cfg_arc),
+        Arc::clone(&upstream_arc),
+        Arc::clone(&proxy_base_arc),
+        event_tx,
+        prog_tx,
+    );
+
+    let proxy = tauri::async_runtime::block_on(LocalNasProxy::start(bridge.clone()))
+        .expect("start local NAS reverse proxy");
+    let proxy_port = proxy.port;
+    let bridge_shutdown = bridge.clone();
+    let bridge_setup = bridge.clone();
+
+    tauri::Builder::default()
+        .manage(AppState { bridge, proxy_port })
+        .invoke_handler(tauri::generate_handler![
+            get_launcher_state,
+            save_settings,
+            connect_nas,
+            discover_lan,
+            clear_frontend_cache,
+            close_current_window,
+            pick_mpv_config
+        ])
+        .setup(move |app| {
+            bridge_setup.set_app_handle(app.handle().clone());
+
+            let start_url = if initial_url.is_empty() {
+                WebviewUrl::App("index.html".into())
+            } else {
+                let url = format!("http://127.0.0.1:{proxy_port}/desktop/?os=ugospro");
+                WebviewUrl::External(url.parse().unwrap())
+            };
+
+            let _main_win = WebviewWindowBuilder::new(app, "main", start_url)
+                .title("UGREEN NAS")
+                .inner_size(1280.0, 840.0)
+                .min_inner_size(900.0, 600.0)
+                .decorations(false)
+                .on_new_window(|url, _features| {
+                    DesktopBridge::handle_shell("openExternal", url.as_str());
+                    tauri::webview::NewWindowResponse::Deny
+                })
+                .on_download(DesktopBridge::handle_webview_download)
+                .initialization_script_for_all_frames(include_str!("preload.js"))
+                .build()?;
+
+            // Windows-style tray menu: Open UGREEN NAS, Settings, Quit
+            let show_item = MenuItem::with_id(app, "show", "Open UGREEN NAS", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
+            let sep_item = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &settings_item, &sep_item, &quit_item])?;
+
+            let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
+            let bridge_tray = bridge_setup.clone();
+            let _tray = TrayIconBuilder::new()
+                .icon(tray_icon)
+                .menu(&tray_menu)
+                .on_menu_event(move |app, ev| match ev.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "settings" => {
+                        DesktopBridge::open_settings_window(app);
+                    }
+                    "quit" => {
+                        bridge_tray.shutdown();
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let minimize = cfg_arc.lock().unwrap().minimize_to_tray;
+                    if minimize {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        bridge_shutdown.shutdown();
+                    }
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error running UGREEN NAS Tauri application");
+}

@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UGREEN NAS — Settings</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1419;
+      --card: #182028;
+      --border: #283442;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #22c55e;
+      --accent-hover: #16a34a;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 24px 20px;
+    }
+    .container { width: 100%; max-width: 680px; display: flex; flex-direction: column; gap: 16px; }
+    header { display: flex; align-items: center; justify-content: space-between; }
+    h1 { margin: 0; font-size: 20px; font-weight: 600; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
+    .row { display: flex; gap: 10px; align-items: center; }
+    input[type="text"], select {
+      flex: 1;
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      color: var(--text);
+      font-size: 13px;
+    }
+    button {
+      background: #212b36;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:hover { background: #2b3846; }
+    button:disabled { opacity: 0.55; cursor: default; }
+    button.primary { background: var(--accent); color: #052e16; border-color: var(--accent); font-weight: 600; }
+    button.primary:hover { background: var(--accent-hover); }
+    label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; }
+    .muted { font-size: 12px; color: var(--muted); }
+    .list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; }
+    .list-item {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 12px; background: #10161d; border: 1px solid var(--border);
+      border-radius: 8px; cursor: pointer; font-size: 13px;
+    }
+    .list-item:hover { border-color: var(--accent); }
+    .status-line { font-size: 12px; color: var(--muted); }
+    .win-controls { display: flex; gap: 6px; align-items: center; }
+    .win-btn {
+      width: 28px; height: 28px; padding: 0; border-radius: 6px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 14px; line-height: 1;
+    }
+    .win-btn.close:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .footer-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 2px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header data-tauri-drag-region style="cursor: move; user-select: none;">
+      <div data-tauri-drag-region>
+        <h1 id="pageTitle" data-tauri-drag-region>UGREEN NAS Linux</h1>
+        <div id="pageSubtitle" class="muted" data-tauri-drag-region>Native Linux client for UGREEN NAS</div>
+      </div>
+      <div class="win-controls">
+        <button class="win-btn" id="winMinBtn" title="Minimize">─</button>
+        <button class="win-btn" id="winMaxBtn" title="Maximize">□</button>
+        <button class="win-btn close" id="winCloseBtn" title="Close">✕</button>
+      </div>
+    </header>
+
+    <div id="connectCard" class="card">
+      <h2>Connect to NAS</h2>
+      <div class="row">
+        <input id="nasUrl" type="text" placeholder="https://your-nas.ug.link:9443 or http://192.168.1.50:9999" />
+        <button id="scanBtn">Scan LAN</button>
+        <button id="connectBtn" class="primary">Connect</button>
+      </div>
+      <div class="muted">Saved &amp; discovered NAS endpoints:</div>
+      <div id="deviceList" class="list"></div>
+    </div>
+
+    <div class="card">
+      <h2>General &amp; Startup</h2>
+      <label>
+        <input id="autostartEnabled" type="checkbox" />
+        Launch automatically at login
+      </label>
+      <label>
+        <input id="minimizeToTray" type="checkbox" checked />
+        Minimize to status bar tray when closing main window
+      </label>
+      <label>
+        <input id="verifyTls" type="checkbox" />
+        Verify TLS certificates (uncheck for self-signed LAN HTTPS)
+      </label>
+      <div class="row">
+        <div id="frontendStatus" class="status-line" style="flex:1">Checking cache...</div>
+        <button id="clearCacheBtn">Clear Cache</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Video Playback (Native mpv / 3rd-Party Player)</h2>
+      <div class="row">
+        <select id="playerBackend">
+          <option value="mpv">mpv (Recommended — Wayland / Vulkan HDR)</option>
+          <option value="custom">Custom 3rd-Party Player Command</option>
+        </select>
+        <select id="hwdec">
+          <option value="auto-safe">hwdec: auto-safe</option>
+          <option value="vaapi">hwdec: vaapi</option>
+          <option value="nvdec">hwdec: nvdec</option>
+          <option value="vulkan">hwdec: vulkan</option>
+          <option value="no">hwdec: software (no)</option>
+        </select>
+      </div>
+      <div class="row">
+        <select id="mpvSource">
+          <option value="path_fallback">mpv Binary: System PATH first, bundled fallback (Default)</option>
+          <option value="bundled_only">mpv Binary: Always use bundled mpv</option>
+          <option value="path_only">mpv Binary: System PATH only</option>
+        </select>
+      </div>
+      <div id="mpvBinaryStatus" class="status-line">Checking mpv binaries...</div>
+      <div class="row">
+        <input id="bundledMpvConfig" type="text" placeholder="Bundled mpv config folder or file (leave empty for default)" />
+        <button id="browseMpvDirBtn" type="button">Folder...</button>
+        <button id="browseMpvFileBtn" type="button">File...</button>
+      </div>
+      <div class="row">
+        <input id="customCmd" type="text" placeholder="Custom player command if Custom selected (e.g. vlc or celluloid)" />
+      </div>
+      <label>
+        <input id="hdrEnabled" type="checkbox" checked />
+        Enable HDR passthrough / Vulkan colorspace hint
+      </label>
+    </div>
+
+    <div class="card">
+      <h2>Background Sync Engine</h2>
+      <label>
+        <input id="syncthingEnabled" type="checkbox" checked />
+        Enable built-in sync service for Sync &amp; Backup
+      </label>
+      <div id="syncthingStatus" class="status-line">Checking sync service...</div>
+    </div>
+
+    <div class="footer-bar">
+      <div id="statusLine" class="status-line" style="flex:1"></div>
+      <button id="saveSettingsBtn" class="primary">Save Settings</button>
+    </div>
+  </div>
+
+  <script>
+    const invoke = window.__TAURI__.core.invoke;
+    const isSettingsMode = new URLSearchParams(window.location.search).get("mode") === "settings";
+
+    if (isSettingsMode) {
+      document.getElementById("pageTitle").textContent = "Settings";
+      document.getElementById("pageSubtitle").textContent = "UGREEN NAS Linux client preferences";
+      document.getElementById("connectCard").style.display = "none";
+      document.getElementById("winMaxBtn").style.display = "none";
+    }
+
+    const nasUrlEl = document.getElementById("nasUrl");
+    const autostartEl = document.getElementById("autostartEnabled");
+    const minimizeToTrayEl = document.getElementById("minimizeToTray");
+    const verifyTlsEl = document.getElementById("verifyTls");
+    const playerBackendEl = document.getElementById("playerBackend");
+    const hwdecEl = document.getElementById("hwdec");
+    const mpvSourceEl = document.getElementById("mpvSource");
+    const bundledMpvConfigEl = document.getElementById("bundledMpvConfig");
+    const customCmdEl = document.getElementById("customCmd");
+    const hdrEnabledEl = document.getElementById("hdrEnabled");
+    const syncthingEnabledEl = document.getElementById("syncthingEnabled");
+    const deviceListEl = document.getElementById("deviceList");
+    const statusLineEl = document.getElementById("statusLine");
+
+    function renderSaved(urls) {
+      deviceListEl.innerHTML = "";
+      (urls || []).forEach((u) => {
+        const div = document.createElement("div");
+        div.className = "list-item";
+        div.innerHTML = `<span>${u}</span><span class="muted">Select</span>`;
+        div.onclick = () => { nasUrlEl.value = u; };
+        div.ondblclick = () => { nasUrlEl.value = u; connect(); };
+        deviceListEl.appendChild(div);
+      });
+    }
+
+    async function loadState() {
+      const state = await invoke("get_launcher_state");
+      nasUrlEl.value = state.config.nas_url || "";
+      autostartEl.checked = Boolean(state.autostart);
+      minimizeToTrayEl.checked = state.config.minimize_to_tray !== false;
+      verifyTlsEl.checked = Boolean(state.config.verify_tls);
+      playerBackendEl.value = state.config.player_backend || "mpv";
+      hwdecEl.value = state.config.hwdec || "auto-safe";
+      mpvSourceEl.value = state.config.mpv_source || "path_fallback";
+      bundledMpvConfigEl.value = state.config.bundled_mpv_config || "";
+      if (state.default_bundled_mpv_config) {
+        bundledMpvConfigEl.placeholder = `Bundled mpv config (default: ${state.default_bundled_mpv_config})`;
+      }
+      customCmdEl.value = state.config.custom_player_cmd || "";
+      hdrEnabledEl.checked = Boolean(state.config.hdr_enabled);
+      syncthingEnabledEl.checked = Boolean(state.config.syncthing_enabled);
+      renderSaved(state.config.saved_urls || []);
+
+      const sysDesc = state.system_mpv_path ? `PATH: ${state.system_mpv_path}` : "PATH: not found";
+      const bunDesc = state.bundled_mpv_path ? `Bundled: ready` : "Bundled: missing";
+      document.getElementById("mpvBinaryStatus").textContent = `${sysDesc} • ${bunDesc}`;
+
+      document.getElementById("syncthingStatus").textContent = state.syncthing_bin
+        ? `Headless sync service ready (REST API only on port ${state.config.syncthing_port})`
+        : "Sync binary missing (install syncthing or run scripts/fetch-syncthing.sh)";
+
+      document.getElementById("frontendStatus").textContent = state.frontend_files > 0
+        ? `Cached assets: ${state.frontend_files} files (${state.frontend_dir})`
+        : "No local cached assets (loading live from NAS)";
+    }
+
+    function collectConfig() {
+      return {
+        nas_url: nasUrlEl.value.trim(),
+        verify_tls: verifyTlsEl.checked,
+        player_backend: playerBackendEl.value,
+        hwdec: hwdecEl.value,
+        mpv_source: mpvSourceEl.value,
+        bundled_mpv_config: bundledMpvConfigEl.value.trim(),
+        custom_player_cmd: customCmdEl.value.trim(),
+        hdr_enabled: hdrEnabledEl.checked,
+        syncthing_enabled: syncthingEnabledEl.checked,
+        minimize_to_tray: minimizeToTrayEl.checked,
+        autostart: autostartEl.checked,
+      };
+    }
+
+    document.getElementById("browseMpvDirBtn").onclick = async () => {
+      const picked = await invoke("pick_mpv_config", { dirMode: true });
+      if (picked) bundledMpvConfigEl.value = picked;
+    };
+    document.getElementById("browseMpvFileBtn").onclick = async () => {
+      const picked = await invoke("pick_mpv_config", { dirMode: false });
+      if (picked) bundledMpvConfigEl.value = picked;
+    };
+
+    async function connect() {
+      const patch = collectConfig();
+      if (!patch.nas_url) {
+        statusLineEl.textContent = "Please enter a NAS URL or run Scan LAN first.";
+        return;
+      }
+      statusLineEl.textContent = "Connecting to NAS...";
+      try {
+        await invoke("connect_nas", { patch });
+      } catch (e) {
+        statusLineEl.textContent = "Connection error: " + e;
+      }
+    }
+
+    document.getElementById("connectBtn").onclick = connect;
+    document.getElementById("saveSettingsBtn").onclick = async () => {
+      try {
+        await invoke("save_settings", { patch: collectConfig() });
+        statusLineEl.textContent = "Settings saved.";
+      } catch (e) {
+        statusLineEl.textContent = "Save failed: " + e;
+      }
+    };
+    document.getElementById("clearCacheBtn").onclick = async () => {
+      const btn = document.getElementById("clearCacheBtn");
+      btn.disabled = true;
+      try {
+        const removed = await invoke("clear_frontend_cache");
+        document.getElementById("frontendStatus").textContent = "Cache cleared (loading live from NAS)";
+        statusLineEl.textContent = `Cleared ${removed} cached file(s).`;
+      } catch (e) {
+        statusLineEl.textContent = "Clear cache failed: " + e;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+    document.getElementById("scanBtn").onclick = async () => {
+      const btn = document.getElementById("scanBtn");
+      btn.disabled = true;
+      btn.textContent = "Scanning...";
+      try {
+        const found = await invoke("discover_lan");
+        const existing = Array.from(deviceListEl.querySelectorAll(".list-item span:first-child")).map((el) => el.textContent);
+        const merged = Array.from(new Set([...found.map((d) => d.url), ...existing]));
+        renderSaved(merged);
+        if (found.length && !nasUrlEl.value) nasUrlEl.value = found[0].url;
+        statusLineEl.textContent = found.length ? `Discovered ${found.length} NAS device(s) on LAN.` : "No LAN NAS found on ports 9999/9443.";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Scan LAN";
+      }
+    };
+
+    const curWin = window.__TAURI__?.window?.getCurrentWindow?.();
+    async function closeWindow() {
+      try {
+        await invoke("close_current_window");
+      } catch (_) {
+        await curWin?.close?.();
+      }
+    }
+    document.getElementById("winMinBtn").onclick = () => curWin?.minimize?.();
+    document.getElementById("winMaxBtn").onclick = () => curWin?.toggleMaximize?.();
+    document.getElementById("winCloseBtn").onclick = closeWindow;
+    if (isSettingsMode) {
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeWindow();
+      });
+    }
+
+    loadState();
+  </script>
+</body>
+</html>
