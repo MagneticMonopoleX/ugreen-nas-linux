@@ -23,6 +23,7 @@ pub struct AppConfig {
     pub syncthing_port: u16,
     pub syncthing_bin: String,
     pub minimize_to_tray: bool,
+    pub start_minimized: bool,
 }
 
 impl Default for AppConfig {
@@ -44,6 +45,7 @@ impl Default for AppConfig {
             syncthing_port: 8395,
             syncthing_bin: String::new(),
             minimize_to_tray: true,
+            start_minimized: false,
         }
     }
 }

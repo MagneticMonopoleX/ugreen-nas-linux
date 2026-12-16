@@ -58,6 +58,8 @@ struct ConfigPatch {
     #[serde(default = "default_true")]
     minimize_to_tray: bool,
     #[serde(default)]
+    start_minimized: bool,
+    #[serde(default)]
     autostart: Option<bool>,
 }
 
@@ -102,6 +104,7 @@ fn apply_patch(cfg: &mut AppConfig, patch: &ConfigPatch) {
     cfg.hdr_enabled = patch.hdr_enabled;
     cfg.syncthing_enabled = patch.syncthing_enabled;
     cfg.minimize_to_tray = patch.minimize_to_tray;
+    cfg.start_minimized = patch.start_minimized;
 }
 
 #[tauri::command]
@@ -127,7 +130,7 @@ fn get_launcher_state(state: tauri::State<'_, AppState>) -> LauncherState {
 #[tauri::command]
 fn save_settings(patch: ConfigPatch, state: tauri::State<'_, AppState>) -> Result<(), String> {
     if let Some(auto) = patch.autostart {
-        set_autostart_enabled(auto)?;
+        set_autostart_enabled(auto, patch.start_minimized)?;
     }
     let mut cfg = state.bridge.cfg.lock().unwrap();
     apply_patch(&mut cfg, &patch);
@@ -141,7 +144,7 @@ fn connect_nas(patch: ConfigPatch, app: AppHandle, state: tauri::State<'_, AppSt
         return Err("Empty NAS URL".to_string());
     }
     if let Some(auto) = patch.autostart {
-        let _ = set_autostart_enabled(auto);
+        let _ = set_autostart_enabled(auto, patch.start_minimized);
     }
     {
         let mut cfg = state.bridge.cfg.lock().unwrap();
@@ -228,6 +231,10 @@ fn install_desktop_entry() -> Result<std::path::PathBuf, String> {
         icon_path.display()
     );
     std::fs::write(&desktop_path, desktop).map_err(|e| e.to_string())?;
+    let legacy_desktop = apps_dir.join("ugreen-nas-tauri.desktop");
+    if legacy_desktop.exists() {
+        let _ = std::fs::remove_file(&legacy_desktop);
+    }
     Ok(desktop_path)
 }
 
@@ -268,7 +275,7 @@ fn has_status_notifier_watcher() -> bool {
         .unwrap_or(false)
 }
 
-fn handle_cli_flags(cfg: &mut AppConfig) -> Option<i32> {
+fn handle_cli_flags(cfg: &mut AppConfig, start_minimized: &mut bool) -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -278,6 +285,7 @@ fn handle_cli_flags(cfg: &mut AppConfig) -> Option<i32> {
                     "ugreen-nas-linux — Open-source Linux client for UGREEN NAS\n\
                      Options:\n  \
                        --url <URL>          Connect to NAS URL directly\n  \
+                       --minimized          Start minimized in background tray (or taskbar)\n  \
                        --discover           Scan LAN for UGREEN NAS devices\n  \
                        --wol <MAC>          Send Wake-on-LAN packet\n  \
                        --no-hdr             Disable mpv Vulkan HDR flag\n  \
@@ -287,6 +295,7 @@ fn handle_cli_flags(cfg: &mut AppConfig) -> Option<i32> {
                 );
                 return Some(0);
             }
+            "--minimized" => *start_minimized = true,
             "--discover" => {
                 let rt = tokio::runtime::Runtime::new().ok()?;
                 let list = rt.block_on(discover_lan_nas());
@@ -343,7 +352,8 @@ fn handle_cli_flags(cfg: &mut AppConfig) -> Option<i32> {
 
 fn main() {
     let mut cfg = load_config();
-    if let Some(code) = handle_cli_flags(&mut cfg) {
+    let mut start_minimized = false;
+    if let Some(code) = handle_cli_flags(&mut cfg, &mut start_minimized) {
         std::process::exit(code);
     }
 
@@ -389,18 +399,25 @@ fn main() {
                 WebviewUrl::External(url.parse().unwrap())
             };
 
+            let start_hidden = start_minimized && has_status_notifier_watcher();
             let _main_win = WebviewWindowBuilder::new(app, "main", start_url)
                 .title("UGREEN NAS")
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(900.0, 600.0)
                 .decorations(false)
+                .visible(!start_hidden)
                 .on_new_window(|url, _features| {
                     DesktopBridge::handle_shell("openExternal", url.as_str());
                     tauri::webview::NewWindowResponse::Deny
                 })
                 .on_download(DesktopBridge::handle_webview_download)
+                .initialization_script("window.__UGREEN_IS_HOST_WINDOW__ = true;")
                 .initialization_script_for_all_frames(include_str!("preload.js"))
                 .build()?;
+
+            if start_minimized && !start_hidden {
+                let _ = _main_win.minimize();
+            }
 
             // Windows-style tray menu: Open UGREEN NAS, Settings, Quit (non-fatal if DE lacks tray)
             let show_item = MenuItem::with_id(app, "show", "Open UGREEN NAS", true, None::<&str>)?;

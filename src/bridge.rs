@@ -328,7 +328,8 @@ impl DesktopBridge {
             "getUgAgentType" => json!("direct"),
             "setAutoStart" => {
                 let enabled = payload.as_bool().unwrap_or(false);
-                let _ = set_autostart_enabled(enabled);
+                let minimized = self.cfg.lock().unwrap().start_minimized;
+                let _ = set_autostart_enabled(enabled, minimized);
                 json!(true)
             }
             "openSettings" => {
@@ -478,13 +479,19 @@ impl DesktopBridge {
     fn handle_cloud_window(&self, req: Value) -> Value {
         let rtype = req.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if rtype == "identity" {
+            let is_host = req.get("isHost").and_then(|v| v.as_bool()).unwrap_or(false);
+            let (role, default_name, default_id) = if is_host {
+                ("host", "proLauncher", "linux-main")
+            } else {
+                ("window", "cloudWindow", "win-1")
+            };
             return json!({
                 "ok": true,
                 "value": {
                     "protocolVersion": 1,
-                    "role": "window",
-                    "name": req.get("name").and_then(|v| v.as_str()).unwrap_or("cloudWindow"),
-                    "instanceId": req.get("instanceId").and_then(|v| v.as_str()).unwrap_or("win-1"),
+                    "role": role,
+                    "name": req.get("name").and_then(|v| v.as_str()).unwrap_or(default_name),
+                    "instanceId": req.get("instanceId").and_then(|v| v.as_str()).unwrap_or(default_id),
                 }
             });
         }
@@ -1026,12 +1033,39 @@ fn autostart_desktop_path() -> PathBuf {
         .join("ugreen-nas-linux.desktop")
 }
 
-pub fn is_autostart_enabled() -> bool {
-    autostart_desktop_path().is_file()
+fn legacy_autostart_desktop_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("autostart")
+        .join("ugreen-nas-tauri.desktop")
 }
 
-pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+pub fn is_autostart_enabled() -> bool {
+    autostart_desktop_path().is_file() || legacy_autostart_desktop_path().is_file()
+}
+
+pub fn format_autostart_desktop_entry(exe: &str, minimized: bool) -> String {
+    let quoted_exe = if exe.contains(' ') {
+        format!("\"{exe}\"")
+    } else {
+        exe.to_string()
+    };
+    let exec_line = if minimized {
+        format!("{quoted_exe} --minimized")
+    } else {
+        quoted_exe
+    };
+    format!(
+        "[Desktop Entry]\nType=Application\nName=UGREEN NAS Linux\nExec={exec_line}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+pub fn set_autostart_enabled(enabled: bool, minimized: bool) -> Result<(), String> {
     let path = autostart_desktop_path();
+    let legacy = legacy_autostart_desktop_path();
+    if legacy.exists() {
+        let _ = fs::remove_file(&legacy);
+    }
     if !enabled {
         if path.exists() {
             fs::remove_file(&path).map_err(|e| e.to_string())?;
@@ -1044,9 +1078,7 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "ugreen-nas-linux".to_string());
-    let content = format!(
-        "[Desktop Entry]\nType=Application\nName=UGREEN NAS Linux\nExec={exe}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-    );
+    let content = format_autostart_desktop_entry(&exe, minimized);
     fs::write(&path, content).map_err(|e| e.to_string())
 }
 
@@ -1167,5 +1199,39 @@ mod tests {
         assert_eq!(ev["action"], "downloadTask");
         assert_eq!(ev["data"]["state"], "completed");
         let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn test_format_autostart_desktop_entry() {
+        let normal = format_autostart_desktop_entry("/usr/bin/ugreen-nas-linux", false);
+        assert!(normal.contains("Exec=/usr/bin/ugreen-nas-linux\n"));
+        assert!(!normal.contains("--minimized"));
+
+        let mini = format_autostart_desktop_entry("/home/user/my app/ugreen-nas-linux", true);
+        assert!(mini.contains("Exec=\"/home/user/my app/ugreen-nas-linux\" --minimized\n"));
+        assert!(mini.contains("X-GNOME-Autostart-enabled=true"));
+    }
+
+    #[test]
+    fn test_handle_cloud_window_identity_role() {
+        let (ev_tx, _) = tokio::sync::broadcast::channel(16);
+        let (pr_tx, _) = tokio::sync::broadcast::channel(16);
+        let bridge = DesktopBridge::new(
+            Arc::new(Mutex::new(AppConfig::default())),
+            Arc::new(Mutex::new(String::new())),
+            Arc::new(Mutex::new(String::new())),
+            ev_tx,
+            pr_tx,
+        );
+
+        let host = bridge.handle_cloud_window(json!({"type": "identity", "isHost": true}));
+        assert_eq!(host["ok"], true);
+        assert_eq!(host["value"]["role"], "host");
+        assert_eq!(host["value"]["name"], "proLauncher");
+
+        let child = bridge.handle_cloud_window(json!({"type": "identity", "isHost": false}));
+        assert_eq!(child["ok"], true);
+        assert_eq!(child["value"]["role"], "window");
+        assert_eq!(child["value"]["name"], "cloudWindow");
     }
 }

@@ -899,33 +899,194 @@
     },
   };
 
-  const identity = ipcSync("ugos:cloud-window:request", [{ protocolVersion: 1, type: "identity" }]);
-  const cwSubs = new Set();
-  ipcRenderer.on("ugos:cloud-window:push", (_, msg) => {
-    for (const fn of Array.from(cwSubs)) {
+  (function installContextMenuPositionFix() {
+    const isTop = window === window.top;
+    function toTopViewportCoords(win, clientX, clientY) {
+      let x = clientX;
+      let y = clientY;
+      let cur = win;
+      while (cur && cur !== cur.top) {
+        try {
+          const fe = cur.frameElement;
+          if (!fe) break;
+          const r = fe.getBoundingClientRect();
+          x += r.left;
+          y += r.top;
+          cur = cur.parent;
+        } catch (_) {
+          break;
+        }
+      }
+      return { x, y };
+    }
+
+    function recordRightClick(e) {
+      if (e.type === "mousedown" && e.button !== 2) return;
+      const ts = Date.now();
+      window.__UGREEN_LOCAL_CTX_POS__ = { x: e.clientX, y: e.clientY, ts };
       try {
-        fn(msg);
+        const topPos = toTopViewportCoords(window, e.clientX, e.clientY);
+        window.top.__UGREEN_LAST_CTX_POS__ = { x: topPos.x, y: topPos.y, ts };
       } catch (_) {}
     }
-  });
-  const baseId = (identity && identity.value) || {
-    protocolVersion: 1,
-    role: "host",
-    name: "proLauncher",
-    instanceId: "linux-main",
-  };
-  window.__UGOS_NATIVE_CLOUD_WINDOW__ = Object.freeze({
-    ...baseId,
-    request(req) {
-      return ipcRenderer.invoke("ugos:cloud-window:request", { ...(req || {}), protocolVersion: 1 });
-    },
-    send(msg) {
-      ipcRenderer.send("ugos:cloud-window:message", { ...(msg || {}), protocolVersion: 1 });
-    },
-    subscribe(cb) {
-      if (typeof cb !== "function") return () => {};
-      cwSubs.add(cb);
-      return () => cwSubs.delete(cb);
-    },
-  });
+
+    window.addEventListener("mousedown", recordRightClick, true);
+    window.addEventListener("contextmenu", recordRightClick, true);
+
+    function adjustMenuNearPointer(menuEl) {
+      if (!menuEl || menuEl.__ugreenAdjusting) return;
+      const ctx = isTop ? window.__UGREEN_LAST_CTX_POS__ : window.__UGREEN_LOCAL_CTX_POS__;
+      if (!ctx || Date.now() - ctx.ts > 1500) return;
+      const rect = menuEl.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) return;
+
+      const clampedX = rect.left <= 16 || rect.right >= window.innerWidth - 16;
+      const clampedY = rect.top <= 16 || rect.bottom >= window.innerHeight - 16;
+      const nearX = clampedX
+        ? ctx.x >= rect.left - 36 && ctx.x <= rect.right + 36
+        : Math.abs(rect.left - ctx.x) <= 36 || Math.abs(rect.right - ctx.x) <= 36;
+      const nearY = clampedY
+        ? ctx.y >= rect.top - 36 && ctx.y <= rect.bottom + 36
+        : Math.abs(rect.top - ctx.y) <= 36 || Math.abs(rect.bottom - ctx.y) <= 36;
+      if (nearX && nearY) return;
+
+      const w = menuEl.offsetWidth || rect.width || 200;
+      const h = menuEl.offsetHeight || rect.height || 160;
+      let vx = ctx.x + 4;
+      if (vx + w > window.innerWidth - 6) vx = Math.max(6, ctx.x - w - 4);
+      vx = Math.max(6, Math.min(vx, Math.max(6, window.innerWidth - w - 6)));
+      let vy = ctx.y + 2;
+      if (vy + h > window.innerHeight - 6) vy = Math.max(6, ctx.y - h - 2);
+      vy = Math.max(6, Math.min(vy, Math.max(6, window.innerHeight - h - 6)));
+
+      const parent = menuEl.offsetParent;
+      const pr =
+        parent && parent !== document.body && parent !== document.documentElement
+          ? parent.getBoundingClientRect()
+          : { left: 0, top: 0 };
+
+      menuEl.__ugreenAdjusting = true;
+      try {
+        menuEl.style.left = `${Math.round(vx - pr.left)}px`;
+        menuEl.style.top = `${Math.round(vy - pr.top)}px`;
+        if (menuEl.style.transform && menuEl.style.transform.includes("translate")) {
+          menuEl.style.transform = "none";
+        }
+      } finally {
+        setTimeout(() => {
+          menuEl.__ugreenAdjusting = false;
+        }, 0);
+      }
+    }
+
+    const MENU_SEL = ".cloud-context-menu, .context-menu, .el-dropdown-menu, .arco-dropdown";
+    function isMenuElement(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.matches && el.matches(MENU_SEL)) return true;
+      const cls = typeof el.className === "string" ? el.className : "";
+      return cls.includes("context-menu") || cls.includes("contextmenu");
+    }
+
+    function watchMenuElement(menuEl) {
+      if (!menuEl) return;
+      const schedule = () => {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => adjustMenuNearPointer(menuEl));
+        } else {
+          setTimeout(() => adjustMenuNearPointer(menuEl), 0);
+        }
+      };
+      schedule();
+      if (menuEl.__ugreenWatched) return;
+      menuEl.__ugreenWatched = true;
+      if (typeof MutationObserver !== "undefined") {
+        const attrObs = new MutationObserver(() => {
+          if (!menuEl.__ugreenAdjusting) schedule();
+        });
+        attrObs.observe(menuEl, { attributes: true, attributeFilter: ["style", "class"] });
+      }
+    }
+
+    function attachObservers() {
+      if (isTop && document.head && !document.getElementById("__ugreen_ctx_style")) {
+        const st = document.createElement("style");
+        st.id = "__ugreen_ctx_style";
+        st.textContent = "micro-app-body { position: relative; }";
+        document.head.appendChild(st);
+      }
+      if (!document.body || typeof MutationObserver === "undefined") return;
+      const obs = new MutationObserver((mutations) => {
+        const ctx = isTop ? window.__UGREEN_LAST_CTX_POS__ : window.__UGREEN_LOCAL_CTX_POS__;
+        const recentCtx = ctx && Date.now() - ctx.ts <= 1500;
+        for (const m of mutations) {
+          if (m.type === "attributes" && recentCtx) {
+            const tgt = m.target;
+            if (isMenuElement(tgt) && !tgt.__ugreenAdjusting) {
+              watchMenuElement(tgt);
+            }
+            continue;
+          }
+          for (const node of m.addedNodes || []) {
+            if (!node || node.nodeType !== 1) continue;
+            if (isMenuElement(node)) {
+              watchMenuElement(node);
+            } else if (node.querySelector) {
+              const nested = node.querySelector(MENU_SEL);
+              if (nested) watchMenuElement(nested);
+            }
+          }
+        }
+      });
+      obs.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["style", "class"],
+      });
+    }
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", attachObservers, { once: true });
+    } else {
+      attachObservers();
+    }
+  })();
+
+  // Only top-level desktop/subwindow frames expose __UGOS_NATIVE_CLOUD_WINDOW__.
+  // Child app <iframe>s leave it undefined so ugos-framework detects them as embedded iframes
+  // (Pu=false, preserving iframe window.name and translating context menu coordinates to top).
+  if (window === window.top) {
+    const isHost = Boolean(window.__UGREEN_IS_HOST_WINDOW__);
+    const identity = ipcSync("ugos:cloud-window:request", [
+      { protocolVersion: 1, type: "identity", isHost },
+    ]);
+    const cwSubs = new Set();
+    ipcRenderer.on("ugos:cloud-window:push", (_, msg) => {
+      for (const fn of Array.from(cwSubs)) {
+        try {
+          fn(msg);
+        } catch (_) {}
+      }
+    });
+    const baseId = (identity && identity.value) || {
+      protocolVersion: 1,
+      role: isHost ? "host" : "window",
+      name: isHost ? "proLauncher" : "cloudWindow",
+      instanceId: isHost ? "linux-main" : "win-1",
+    };
+    window.__UGOS_NATIVE_CLOUD_WINDOW__ = Object.freeze({
+      ...baseId,
+      request(req) {
+        return ipcRenderer.invoke("ugos:cloud-window:request", { ...(req || {}), protocolVersion: 1 });
+      },
+      send(msg) {
+        ipcRenderer.send("ugos:cloud-window:message", { ...(msg || {}), protocolVersion: 1 });
+      },
+      subscribe(cb) {
+        if (typeof cb !== "function") return () => {};
+        cwSubs.add(cb);
+        return () => cwSubs.delete(cb);
+      },
+    });
+  }
 })();

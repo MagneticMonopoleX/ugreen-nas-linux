@@ -8,6 +8,7 @@
     :root {
       color-scheme: dark;
       --bg: #0f1419;
+      --chrome: #131a22;
       --card: #182028;
       --border: #283442;
       --text: #e6edf3;
@@ -16,34 +17,77 @@
       --accent-hover: #16a34a;
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body {
+    html, body {
       margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
       background: var(--bg);
       color: var(--text);
-      display: flex;
-      justify-content: center;
-      padding: 24px 20px;
     }
-    .container { width: 100%; max-width: 680px; display: flex; flex-direction: column; gap: 16px; }
-    header { display: flex; align-items: center; justify-content: space-between; }
-    h1 { margin: 0; font-size: 20px; font-weight: 600; }
+    .app-shell {
+      height: 100vh;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 20px;
+      background: var(--chrome);
+      border-bottom: 1px solid var(--border);
+      cursor: move;
+      user-select: none;
+    }
+    h1 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.25; }
+    .content {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .content::-webkit-scrollbar { width: 8px; }
+    .content::-webkit-scrollbar-track { background: transparent; }
+    .content::-webkit-scrollbar-thumb {
+      background: #2b3846;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: padding-box;
+    }
+    .content::-webkit-scrollbar-thumb:hover { background: #3b4c5e; background-clip: padding-box; }
+    .content-inner {
+      width: 100%;
+      max-width: 680px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 16px 18px;
+      padding: 15px 18px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 11px;
     }
     .card h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
     .row { display: flex; gap: 10px; align-items: center; }
     input[type="text"], select {
       flex: 1;
+      min-width: 0;
       background: #0d1117;
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 9px 12px;
+      padding: 8px 12px;
       color: var(--text);
       font-size: 13px;
     }
@@ -52,7 +96,7 @@
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 9px 14px;
+      padding: 8px 14px;
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
@@ -62,6 +106,14 @@
     button.primary { background: var(--accent); color: #052e16; border-color: var(--accent); font-weight: 600; }
     button.primary:hover { background: var(--accent-hover); }
     label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; }
+    label.sub-option {
+      margin-left: 22px;
+      padding-left: 10px;
+      border-left: 2px solid var(--border);
+      color: var(--text);
+      transition: opacity 0.15s ease;
+    }
+    label.sub-option.disabled { opacity: 0.45; cursor: default; }
     .muted { font-size: 12px; color: var(--muted); }
     .list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; }
     .list-item {
@@ -78,12 +130,30 @@
       font-size: 14px; line-height: 1;
     }
     .win-btn.close:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
-    .footer-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 2px; }
+    .footer-bar {
+      flex: 0 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 20px;
+      background: var(--chrome);
+      border-top: 1px solid var(--border);
+    }
+    .footer-inner {
+      width: 100%;
+      max-width: 680px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
   </style>
 </head>
 <body>
-  <div class="container">
-    <header data-tauri-drag-region style="cursor: move; user-select: none;">
+  <div class="app-shell">
+    <header class="topbar" data-tauri-drag-region>
       <div data-tauri-drag-region>
         <h1 id="pageTitle" data-tauri-drag-region>UGREEN NAS Linux</h1>
         <div id="pageSubtitle" class="muted" data-tauri-drag-region>Native Linux client for UGREEN NAS</div>
@@ -95,87 +165,97 @@
       </div>
     </header>
 
-    <div id="connectCard" class="card">
-      <h2>Connect to NAS</h2>
-      <div class="row">
-        <input id="nasUrl" type="text" placeholder="https://your-nas.ug.link:9443 or http://192.168.1.50:9999" />
-        <button id="scanBtn">Scan LAN</button>
-        <button id="connectBtn" class="primary">Connect</button>
-      </div>
-      <div class="muted">Saved &amp; discovered NAS endpoints:</div>
-      <div id="deviceList" class="list"></div>
-    </div>
+    <main class="content">
+      <div class="content-inner">
+        <div id="connectCard" class="card">
+          <h2>Connect to NAS</h2>
+          <div class="row">
+            <input id="nasUrl" type="text" placeholder="https://your-nas.ug.link:9443 or http://192.168.1.50:9999" />
+            <button id="scanBtn">Scan LAN</button>
+            <button id="connectBtn" class="primary">Connect</button>
+          </div>
+          <div class="muted">Saved &amp; discovered NAS endpoints:</div>
+          <div id="deviceList" class="list"></div>
+        </div>
 
-    <div class="card">
-      <h2>General &amp; Startup</h2>
-      <label>
-        <input id="autostartEnabled" type="checkbox" />
-        Launch automatically at login
-      </label>
-      <label>
-        <input id="minimizeToTray" type="checkbox" checked />
-        Minimize to status bar tray when closing main window
-      </label>
-      <label>
-        <input id="verifyTls" type="checkbox" />
-        Verify TLS certificates (uncheck for self-signed LAN HTTPS)
-      </label>
-      <div class="row">
-        <div id="frontendStatus" class="status-line" style="flex:1">Checking cache...</div>
-        <button id="clearCacheBtn">Clear Cache</button>
-      </div>
-    </div>
+        <div class="card">
+          <h2>General &amp; Startup</h2>
+          <label>
+            <input id="autostartEnabled" type="checkbox" />
+            Launch automatically at login
+          </label>
+          <label class="sub-option" id="startMinimizedRow">
+            <input id="startMinimized" type="checkbox" />
+            Start minimized in background (tray / taskbar)
+          </label>
+          <label>
+            <input id="minimizeToTray" type="checkbox" checked />
+            Minimize to status bar tray when closing main window
+          </label>
+          <label>
+            <input id="verifyTls" type="checkbox" />
+            Verify TLS certificates (uncheck for self-signed LAN HTTPS)
+          </label>
+          <div class="row">
+            <div id="frontendStatus" class="status-line" style="flex:1">Checking cache...</div>
+            <button id="clearCacheBtn">Clear Cache</button>
+          </div>
+        </div>
 
-    <div class="card">
-      <h2>Video Playback (Native mpv / 3rd-Party Player)</h2>
-      <div class="row">
-        <select id="playerBackend">
-          <option value="mpv">mpv (Recommended — Wayland / Vulkan HDR)</option>
-          <option value="custom">Custom 3rd-Party Player Command</option>
-        </select>
-        <select id="hwdec">
-          <option value="auto-safe">hwdec: auto-safe</option>
-          <option value="vaapi">hwdec: vaapi</option>
-          <option value="nvdec">hwdec: nvdec</option>
-          <option value="vulkan">hwdec: vulkan</option>
-          <option value="no">hwdec: software (no)</option>
-        </select>
-      </div>
-      <div class="row">
-        <select id="mpvSource">
-          <option value="path_fallback">mpv Binary: System PATH first, bundled fallback (Default)</option>
-          <option value="bundled_only">mpv Binary: Always use bundled mpv</option>
-          <option value="path_only">mpv Binary: System PATH only</option>
-        </select>
-      </div>
-      <div id="mpvBinaryStatus" class="status-line">Checking mpv binaries...</div>
-      <div class="row">
-        <input id="bundledMpvConfig" type="text" placeholder="Bundled mpv config folder or file (leave empty for default)" />
-        <button id="browseMpvDirBtn" type="button">Folder...</button>
-        <button id="browseMpvFileBtn" type="button">File...</button>
-      </div>
-      <div class="row">
-        <input id="customCmd" type="text" placeholder="Custom player command if Custom selected (e.g. vlc or celluloid)" />
-      </div>
-      <label>
-        <input id="hdrEnabled" type="checkbox" checked />
-        Enable HDR passthrough / Vulkan colorspace hint
-      </label>
-    </div>
+        <div class="card">
+          <h2>Video Playback (Native mpv / 3rd-Party Player)</h2>
+          <div class="row">
+            <select id="playerBackend">
+              <option value="mpv">mpv (Recommended — Wayland / Vulkan HDR)</option>
+              <option value="custom">Custom 3rd-Party Player Command</option>
+            </select>
+            <select id="hwdec">
+              <option value="auto-safe">hwdec: auto-safe</option>
+              <option value="vaapi">hwdec: vaapi</option>
+              <option value="nvdec">hwdec: nvdec</option>
+              <option value="vulkan">hwdec: vulkan</option>
+              <option value="no">hwdec: software (no)</option>
+            </select>
+          </div>
+          <div class="row">
+            <select id="mpvSource">
+              <option value="path_fallback">mpv Binary: System PATH first, bundled fallback (Default)</option>
+              <option value="bundled_only">mpv Binary: Always use bundled mpv</option>
+              <option value="path_only">mpv Binary: System PATH only</option>
+            </select>
+          </div>
+          <div id="mpvBinaryStatus" class="status-line">Checking mpv binaries...</div>
+          <div class="row">
+            <input id="bundledMpvConfig" type="text" placeholder="Bundled mpv config folder or file (leave empty for default)" />
+            <button id="browseMpvDirBtn" type="button">Folder...</button>
+            <button id="browseMpvFileBtn" type="button">File...</button>
+          </div>
+          <div class="row">
+            <input id="customCmd" type="text" placeholder="Custom player command if Custom selected (e.g. vlc or celluloid)" />
+          </div>
+          <label>
+            <input id="hdrEnabled" type="checkbox" checked />
+            Enable HDR passthrough / Vulkan colorspace hint
+          </label>
+        </div>
 
-    <div class="card">
-      <h2>Background Sync Engine</h2>
-      <label>
-        <input id="syncthingEnabled" type="checkbox" checked />
-        Enable built-in sync service for Sync &amp; Backup
-      </label>
-      <div id="syncthingStatus" class="status-line">Checking sync service...</div>
-    </div>
+        <div class="card">
+          <h2>Background Sync Engine</h2>
+          <label>
+            <input id="syncthingEnabled" type="checkbox" checked />
+            Enable built-in sync service for Sync &amp; Backup
+          </label>
+          <div id="syncthingStatus" class="status-line">Checking sync service...</div>
+        </div>
+      </div>
+    </main>
 
-    <div class="footer-bar">
-      <div id="statusLine" class="status-line" style="flex:1"></div>
-      <button id="saveSettingsBtn" class="primary">Save Settings</button>
-    </div>
+    <footer class="footer-bar">
+      <div class="footer-inner">
+        <div id="statusLine" class="status-line" style="flex:1"></div>
+        <button id="saveSettingsBtn" class="primary">Save Settings</button>
+      </div>
+    </footer>
   </div>
 
   <script>
@@ -191,6 +271,8 @@
 
     const nasUrlEl = document.getElementById("nasUrl");
     const autostartEl = document.getElementById("autostartEnabled");
+    const startMinimizedEl = document.getElementById("startMinimized");
+    const startMinimizedRowEl = document.getElementById("startMinimizedRow");
     const minimizeToTrayEl = document.getElementById("minimizeToTray");
     const verifyTlsEl = document.getElementById("verifyTls");
     const playerBackendEl = document.getElementById("playerBackend");
@@ -202,6 +284,13 @@
     const syncthingEnabledEl = document.getElementById("syncthingEnabled");
     const deviceListEl = document.getElementById("deviceList");
     const statusLineEl = document.getElementById("statusLine");
+
+    function syncAutostartDeps() {
+      const enabled = autostartEl.checked;
+      startMinimizedEl.disabled = !enabled;
+      startMinimizedRowEl.classList.toggle("disabled", !enabled);
+    }
+    autostartEl.addEventListener("change", syncAutostartDeps);
 
     function renderSaved(urls) {
       deviceListEl.innerHTML = "";
@@ -219,6 +308,8 @@
       const state = await invoke("get_launcher_state");
       nasUrlEl.value = state.config.nas_url || "";
       autostartEl.checked = Boolean(state.autostart);
+      startMinimizedEl.checked = Boolean(state.config.start_minimized);
+      syncAutostartDeps();
       minimizeToTrayEl.checked = state.config.minimize_to_tray !== false;
       verifyTlsEl.checked = Boolean(state.config.verify_tls);
       playerBackendEl.value = state.config.player_backend || "mpv";
@@ -258,6 +349,7 @@
         hdr_enabled: hdrEnabledEl.checked,
         syncthing_enabled: syncthingEnabledEl.checked,
         minimize_to_tray: minimizeToTrayEl.checked,
+        start_minimized: startMinimizedEl.checked,
         autostart: autostartEl.checked,
       };
     }
