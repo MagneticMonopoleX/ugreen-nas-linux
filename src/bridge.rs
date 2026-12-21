@@ -363,8 +363,8 @@ impl DesktopBridge {
             WebviewUrl::App("index.html?mode=settings".into()),
         )
         .title("UGREEN NAS — Settings")
-        .inner_size(640.0, 680.0)
-        .min_inner_size(520.0, 520.0)
+        .inner_size(900.0, 520.0)
+        .min_inner_size(760.0, 480.0)
         .resizable(true)
         .decorations(false)
         .center()

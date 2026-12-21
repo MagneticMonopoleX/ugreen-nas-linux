@@ -1,6 +1,6 @@
 [package]
 name = "ugreen-nas-linux"
-version = "0.2.1"
+version = "0.2.2"
 description = "Open-source native Linux desktop client for UGREEN NAS (UGOS Pro)"
 authors = ["ugreen-nas-linux contributors"]
 license = "MIT"

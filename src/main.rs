@@ -275,7 +275,93 @@ fn has_status_notifier_watcher() -> bool {
         .unwrap_or(false)
 }
 
-fn handle_cli_flags(cfg: &mut AppConfig, start_minimized: &mut bool) -> Option<i32> {
+fn instance_socket_path() -> std::path::PathBuf {
+    if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()) {
+        return std::path::PathBuf::from(rt).join("ugreen-nas-linux.sock");
+    }
+    crate::config::config_dir().join("instance.sock")
+}
+
+fn try_notify_existing_instance(sock_path: &Path, command: &str) -> bool {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let Ok(mut stream) = UnixStream::connect(sock_path) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(800)));
+    if stream.write_all(command.as_bytes()).is_err() {
+        return false;
+    }
+    let mut ack = [0u8; 8];
+    let _ = stream.read(&mut ack);
+    true
+}
+
+fn bind_instance_listener(sock_path: &Path) -> Option<std::os::unix::net::UnixListener> {
+    if let Some(parent) = sock_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if sock_path.exists() {
+        let _ = std::fs::remove_file(sock_path);
+    }
+    std::os::unix::net::UnixListener::bind(sock_path).ok()
+}
+
+fn focus_main_window(handle: &AppHandle) {
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn spawn_instance_listener(
+    listener: std::os::unix::net::UnixListener,
+    handle: AppHandle,
+    bridge: DesktopBridge,
+    proxy_port: u16,
+) {
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            let mut stream = reader.into_inner();
+            let _ = stream.write_all(b"OK\n");
+
+            let cmd = line.trim();
+            if let Some(raw_url) = cmd.strip_prefix("OPEN ") {
+                let target = normalize_nas_url(raw_url);
+                if !target.is_empty() {
+                    {
+                        let mut cfg = bridge.cfg.lock().unwrap();
+                        cfg.add_saved_url(&target);
+                        let _ = save_config(&cfg);
+                    }
+                    *bridge.upstream_url.lock().unwrap() = target;
+                    if let Some(w) = handle.get_webview_window("main") {
+                        let dest = format!("http://127.0.0.1:{proxy_port}/desktop/?os=ugospro");
+                        let _ = w.eval(&format!("window.location.href='{dest}';"));
+                    }
+                }
+                focus_main_window(&handle);
+            } else if cmd == "SHOW" {
+                focus_main_window(&handle);
+            }
+        }
+    });
+}
+
+fn handle_cli_flags(
+    cfg: &mut AppConfig,
+    start_minimized: &mut bool,
+    cli_url: &mut Option<String>,
+) -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -338,6 +424,10 @@ fn handle_cli_flags(cfg: &mut AppConfig, start_minimized: &mut bool) -> Option<i
             "--no-dmabuf" => std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
             "--url" => {
                 if let Some(u) = args.get(i + 1) {
+                    let normalized = normalize_nas_url(u);
+                    if !normalized.is_empty() {
+                        *cli_url = Some(normalized);
+                    }
                     cfg.add_saved_url(u);
                     let _ = save_config(cfg);
                     i += 1;
@@ -353,9 +443,25 @@ fn handle_cli_flags(cfg: &mut AppConfig, start_minimized: &mut bool) -> Option<i
 fn main() {
     let mut cfg = load_config();
     let mut start_minimized = false;
-    if let Some(code) = handle_cli_flags(&mut cfg, &mut start_minimized) {
+    let mut cli_url = None;
+    if let Some(code) = handle_cli_flags(&mut cfg, &mut start_minimized, &mut cli_url) {
         std::process::exit(code);
     }
+
+    let sock_path = instance_socket_path();
+    let instance_cmd = if start_minimized {
+        "PING\n".to_string()
+    } else if let Some(ref url) = cli_url {
+        format!("OPEN {url}\n")
+    } else {
+        "SHOW\n".to_string()
+    };
+    if try_notify_existing_instance(&sock_path, &instance_cmd) {
+        return;
+    }
+    let mut instance_listener = bind_instance_listener(&sock_path);
+    let sock_quit = sock_path.clone();
+    let sock_close = sock_path;
 
     let initial_url = cfg.nas_url.clone();
     let cfg_arc = Arc::new(Mutex::new(cfg));
@@ -391,6 +497,15 @@ fn main() {
         ])
         .setup(move |app| {
             bridge_setup.set_app_handle(app.handle().clone());
+
+            if let Some(listener) = instance_listener.take() {
+                spawn_instance_listener(
+                    listener,
+                    app.handle().clone(),
+                    bridge_setup.clone(),
+                    proxy_port,
+                );
+            }
 
             let start_url = if initial_url.is_empty() {
                 WebviewUrl::App("index.html".into())
@@ -428,21 +543,15 @@ fn main() {
 
             let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             let bridge_tray = bridge_setup.clone();
+            let sock_tray = sock_quit.clone();
             if let Err(e) = TrayIconBuilder::new()
                 .icon(tray_icon)
                 .menu(&tray_menu)
                 .on_menu_event(move |app, ev| match ev.id.as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
-                    }
-                    "settings" => {
-                        DesktopBridge::open_settings_window(app);
-                    }
+                    "show" => focus_main_window(app),
+                    "settings" => DesktopBridge::open_settings_window(app),
                     "quit" => {
+                        let _ = std::fs::remove_file(&sock_tray);
                         bridge_tray.shutdown();
                         app.exit(0);
                     }
@@ -455,11 +564,7 @@ fn main() {
                         ..
                     } = event
                     {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
+                        focus_main_window(tray.app_handle());
                     }
                 })
                 .build(app)
@@ -477,6 +582,7 @@ fn main() {
                         api.prevent_close();
                         let _ = window.hide();
                     } else {
+                        let _ = std::fs::remove_file(&sock_close);
                         bridge_shutdown.shutdown();
                     }
                 }
@@ -484,4 +590,40 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error running UGREEN NAS Linux application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn test_single_instance_socket_handoff_and_stale_recovery() {
+        let dir = std::env::temp_dir().join(format!("ugreen_single_inst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join("instance.sock");
+
+        // No listener -> should return false
+        assert!(!try_notify_existing_instance(&sock, "SHOW\n"));
+
+        // Leave a stale regular file -> bind recovers cleanly
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&sock, b"stale").unwrap();
+        let listener = bind_instance_listener(&sock).expect("bind after stale file");
+
+        let recv_handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut stream = reader.into_inner();
+            stream.write_all(b"OK\n").unwrap();
+            line
+        });
+
+        assert!(try_notify_existing_instance(&sock, "SHOW\n"));
+        assert_eq!(recv_handle.join().unwrap(), "SHOW\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
