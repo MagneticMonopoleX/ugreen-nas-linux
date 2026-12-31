@@ -121,26 +121,40 @@ impl DesktopBridge {
                 let ips = tokio::task::spawn_blocking(move || resolve_local_hostname(&host))
                     .await
                     .unwrap_or_default();
-                json!(ips)
+                match ips.into_iter().next() {
+                    Some(ip) => json!(ip),
+                    None => Value::Null,
+                }
             }
             "broadcastRequest" => {
                 let req = args.first().cloned().unwrap_or(Value::Null);
                 let sn = req.get("sn").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let mac = req.get("mac").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let found = discover_lan_nas().await;
-                if let Some(first) = found.first() {
-                    json!({
-                        "ok": true,
-                        "data": {
-                            "ip": first.host,
-                            "port": first.port,
-                            "protocol": first.scheme,
-                            "sn": sn,
-                            "mac": mac
-                        }
+                let items: Vec<Value> = found
+                    .into_iter()
+                    .map(|d| {
+                        json!({
+                            "url": d.url,
+                            "ip": d.host,
+                            "host": d.host,
+                            "port": d.port,
+                            "protocol": d.scheme,
+                            "sn": if sn.is_empty() { format!("{}-{}", d.host, d.port) } else { sn.clone() },
+                            "mac": mac,
+                            "model": d.name,
+                            "name": d.name,
+                            "active": 1,
+                            "isUpgrader": false,
+                            "isUsbUpgrader": false,
+                            "interface": ""
+                        })
                     })
+                    .collect();
+                if sn.is_empty() && mac.is_empty() {
+                    json!(items)
                 } else {
-                    json!({"ok": false, "error": "broadcast failed"})
+                    items.into_iter().next().unwrap_or(Value::Null)
                 }
             }
             "broadcastWol" => {

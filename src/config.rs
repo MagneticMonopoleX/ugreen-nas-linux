@@ -114,7 +114,7 @@ pub fn normalize_nas_url(raw: &str) -> String {
     }
     if trimmed.contains("://") {
         trimmed.to_string()
-    } else if trimmed.contains(":9443") || trimmed.contains(":443") {
+    } else if trimmed.contains(":9443") || trimmed.contains(":8443") || trimmed.contains(":443") {
         format!("https://{trimmed}")
     } else {
         format!("http://{trimmed}")
@@ -154,6 +154,7 @@ mod tests {
     #[test]
     fn test_normalize_nas_url() {
         assert_eq!(normalize_nas_url("syj.duckdns.org:9443/"), "https://syj.duckdns.org:9443");
+        assert_eq!(normalize_nas_url("nas.example.com:8443"), "https://nas.example.com:8443");
         assert_eq!(normalize_nas_url("192.168.1.50:9999"), "http://192.168.1.50:9999");
         assert_eq!(normalize_nas_url("https://nas.local:9443/"), "https://nas.local:9443");
         assert_eq!(normalize_nas_url(""), "");

@@ -138,6 +138,7 @@ pub async fn discover_lan_nas() -> Vec<DiscoveredNas> {
 
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::limited(3))
         .timeout(Duration::from_millis(1200))
         .build()
         .ok();
@@ -147,20 +148,36 @@ pub async fn discover_lan_nas() -> Vec<DiscoveredNas> {
         for (host, port, scheme) in open_ports {
             let url = format!("{scheme}://{host}:{port}");
             let probe_url = format!("{url}/desktop/?os=ugospro");
+            let mut matched = false;
             if let Ok(resp) = client.get(&probe_url).send().await {
                 if resp.status().is_success() {
                     if let Ok(text) = resp.text().await {
-                        if text.contains("ugosAppId") || text.contains("UGREEN") {
-                            found.push(DiscoveredNas {
-                                url,
-                                host,
-                                port,
-                                scheme,
-                                name: "UGREEN NAS".to_string(),
-                            });
+                        if text.contains("ugosAppId") || text.contains("UGREEN") || text.contains("ugos") {
+                            matched = true;
                         }
                     }
                 }
+            }
+            if !matched {
+                let verify_url = format!("{url}/ugreen/v1/verify/check");
+                if let Ok(resp) = client.get(&verify_url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(text) = resp.text().await {
+                            if text.contains("\"code\"") {
+                                matched = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if matched {
+                found.push(DiscoveredNas {
+                    url,
+                    host,
+                    port,
+                    scheme,
+                    name: "UGREEN NAS".to_string(),
+                });
             }
         }
     }

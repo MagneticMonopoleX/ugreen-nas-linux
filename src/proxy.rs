@@ -117,17 +117,58 @@ impl ServerCertVerifier for NoCertVerifier {
 pub struct LocalNasProxy {
     pub bridge: DesktopBridge,
     pub port: u16,
-    http_client: reqwest::Client,
+    http_client_insecure: reqwest::Client,
+    http_client_verified: reqwest::Client,
+}
+
+fn parse_target_proxy_path(pq: &str) -> Option<(String, String)> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    let rest = pq.strip_prefix("/__ugreen_target__/")?;
+    let (encoded, tail) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let decoded = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    let origin = String::from_utf8(decoded).ok()?;
+    if !origin.starts_with("http://") && !origin.starts_with("https://") {
+        return None;
+    }
+    let parsed = Url::parse(&origin).ok()?;
+    let normalized = match parsed.port() {
+        Some(p) => format!("{}://{}:{p}", parsed.scheme(), parsed.host_str()?),
+        None => format!("{}://{}", parsed.scheme(), parsed.host_str()?),
+    };
+    Some((normalized, tail.to_string()))
+}
+
+fn encode_target_origin(origin: &str) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    URL_SAFE_NO_PAD.encode(origin.as_bytes())
 }
 
 impl LocalNasProxy {
+    fn http_client(&self) -> &reqwest::Client {
+        if self.bridge.cfg.lock().unwrap().verify_tls {
+            &self.http_client_verified
+        } else {
+            &self.http_client_insecure
+        }
+    }
+
     pub async fn start(bridge: DesktopBridge) -> Result<Self, std::io::Error> {
-        let verify_tls = bridge.cfg.lock().unwrap().verify_tls;
-        let http_client = reqwest::Client::builder()
-            .danger_accept_invalid_certs(!verify_tls)
+        let http_client_insecure = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .expect("reqwest client");
+            .expect("reqwest insecure client");
+        let http_client_verified = reqwest::Client::builder()
+            .danger_accept_invalid_certs(false)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("reqwest verified client");
 
         let listener = match TcpListener::bind("127.0.0.1:38491").await {
             Ok(l) => l,
@@ -139,7 +180,8 @@ impl LocalNasProxy {
         let proxy = Self {
             bridge,
             port,
-            http_client,
+            http_client_insecure,
+            http_client_verified,
         };
 
         let proxy_loop = proxy.clone();
@@ -183,6 +225,16 @@ impl LocalNasProxy {
             return Ok(self.handle_syncthing_proxy(req, &path_and_query).await);
         }
 
+        if path_and_query.starts_with("/__ugreen_target__/") {
+            let Some((target_origin, sub_pq)) = parse_target_proxy_path(&path_and_query) else {
+                return Ok(Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(full_body("Invalid target proxy URL"))
+                    .unwrap());
+            };
+            return Ok(self.forward_http_to(req, &target_origin, &sub_pq).await);
+        }
+
         let is_ws_upgrade = req
             .headers()
             .get(hyper::header::UPGRADE)
@@ -202,7 +254,8 @@ impl LocalNasProxy {
             }
         }
 
-        Ok(self.forward_http(req, &path_and_query).await)
+        let upstream = self.bridge.upstream_url.lock().unwrap().clone();
+        Ok(self.forward_http_to(req, &upstream, &path_and_query).await)
     }
 
     fn try_serve_local_frontend(
@@ -427,7 +480,7 @@ impl LocalNasProxy {
         }
 
         let mut builder = self
-            .http_client
+            .http_client()
             .request(req_method, &target_url)
             .header("Host", format!("127.0.0.1:{st_port}"));
 
@@ -481,8 +534,7 @@ impl LocalNasProxy {
             .unwrap()
     }
 
-    async fn forward_http(&self, req: Request<Incoming>, pq: &str) -> Response<ProxyBody> {
-        let upstream = self.bridge.upstream_url.lock().unwrap().clone();
+    async fn forward_http_to(&self, req: Request<Incoming>, upstream: &str, pq: &str) -> Response<ProxyBody> {
         if upstream.is_empty() {
             return Response::builder()
                 .status(StatusCode::SERVICE_UNAVAILABLE)
@@ -590,6 +642,40 @@ impl LocalNasProxy {
                     let patched = s.replace("'self'", &format!("'self' http://127.0.0.1:{}", self.port));
                     if let Ok(hv) = HeaderValue::from_str(&patched) {
                         builder = builder.header("Content-Security-Policy", hv);
+                    }
+                }
+                continue;
+            }
+            if kl == "location" {
+                if let Ok(loc) = v.to_str() {
+                    let rewritten_loc = if loc.starts_with("http://") || loc.starts_with("https://") {
+                        if let (Ok(lu), Ok(up)) = (Url::parse(loc), Url::parse(upstream)) {
+                            let pq = match lu.query() {
+                                Some(q) => format!("{}?{q}", lu.path()),
+                                None => lu.path().to_string(),
+                            };
+                            if lu.origin() == up.origin() {
+                                format!("http://127.0.0.1:{}{}", self.port, pq)
+                            } else {
+                                let loc_origin = match lu.port() {
+                                    Some(p) => format!("{}://{}:{p}", lu.scheme(), lu.host_str().unwrap_or("")),
+                                    None => format!("{}://{}", lu.scheme(), lu.host_str().unwrap_or("")),
+                                };
+                                format!(
+                                    "http://127.0.0.1:{}/__ugreen_target__/{}{}",
+                                    self.port,
+                                    encode_target_origin(&loc_origin),
+                                    pq
+                                )
+                            }
+                        } else {
+                            loc.to_string()
+                        }
+                    } else {
+                        loc.to_string()
+                    };
+                    if let Ok(hv) = HeaderValue::from_str(&rewritten_loc) {
+                        builder = builder.header("Location", hv);
                     }
                 }
                 continue;
@@ -714,7 +800,7 @@ impl LocalNasProxy {
             .unwrap_or_default();
 
         let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-        let mut req = self.http_client.request(req_method, &target_url);
+        let mut req = self.http_client().request(req_method, &target_url);
 
         for (k, v) in headers.iter() {
             let kl = k.as_str().to_lowercase();
@@ -1270,5 +1356,69 @@ mod tests {
         assert!(dir.join(".stfolder-abc1234567").is_dir());
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_target_proxy_and_redirect_rewrite() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let alt_origin = format!("http://{addr}");
+
+        tokio::spawn(async move {
+            for i in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = if i == 0 {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"code\":0}".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/desktop/?os=ugospro\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let (ev_tx, _) = tokio::sync::broadcast::channel(16);
+        let (pr_tx, _) = tokio::sync::broadcast::channel(16);
+        let bridge = DesktopBridge::new(
+            Arc::new(std::sync::Mutex::new(crate::config::AppConfig::default())),
+            Arc::new(std::sync::Mutex::new("http://127.0.0.1:1".to_string())),
+            Arc::new(std::sync::Mutex::new(String::new())),
+            ev_tx,
+            pr_tx,
+        );
+        let proxy = LocalNasProxy::start(bridge).await.unwrap();
+
+        let encoded = encode_target_origin(&alt_origin);
+        let (parsed_orig, parsed_tail) =
+            parse_target_proxy_path(&format!("/__ugreen_target__/{encoded}/ugreen/v1/verify/check?a=1")).unwrap();
+        assert_eq!(parsed_orig, alt_origin);
+        assert_eq!(parsed_tail, "/ugreen/v1/verify/check?a=1");
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let r1 = client
+            .get(format!("http://127.0.0.1:{}/__ugreen_target__/{encoded}/ugreen/v1/verify/check", proxy.port))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), 200);
+        assert_eq!(r1.text().await.unwrap(), "{\"code\":0}");
+
+        let r2 = client
+            .get(format!("http://127.0.0.1:{}/__ugreen_target__/{encoded}/", proxy.port))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), 302);
+        let loc = r2.headers().get("location").unwrap().to_str().unwrap();
+        assert_eq!(loc, format!("http://127.0.0.1:{}/desktop/?os=ugospro", proxy.port));
     }
 }

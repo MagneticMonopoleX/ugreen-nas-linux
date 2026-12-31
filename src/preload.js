@@ -97,6 +97,14 @@
     return origins;
   }
 
+  function encodeTargetOrigin(origin) {
+    try {
+      return btoa(origin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    } catch (_) {
+      return "";
+    }
+  }
+
   function rewriteNasUrl(raw) {
     if (typeof raw !== "string") return raw;
     if (
@@ -124,6 +132,16 @@
       if (getKnownNasOrigins().has(httpOrigin)) {
         const targetOrigin = isWs ? ORIGIN.replace(/^http/, "ws") : ORIGIN;
         return targetOrigin + u.pathname + u.search + u.hash;
+      }
+      // Proxy new local IP, discovered NAS, or domain:port probes before setBaseUrl() updates activeNasOrigin.
+      if (
+        !isWs &&
+        (u.pathname.startsWith("/ugreen/") || u.pathname.startsWith("/desktop/"))
+      ) {
+        const encoded = encodeTargetOrigin(httpOrigin);
+        if (encoded) {
+          return ORIGIN + "/__ugreen_target__/" + encoded + u.pathname + u.search + u.hash;
+        }
       }
     } catch (_) {}
     return raw;
@@ -839,7 +857,12 @@
     },
     resolveLocalHostname: (h) => ipcRenderer.invoke("mdns:resolveLocalHostname", h),
     broadcastRequest: (sn, mac, needFeedBack = false) =>
-      ipcRenderer.invoke("broadcastRequest", { sn, mac, needFeedBack }),
+      ipcRenderer.invoke("broadcastRequest", { sn, mac, needFeedBack }).then((res) => {
+        if ((sn || mac) && !res) {
+          throw new Error("broadcast failed");
+        }
+        return res;
+      }),
     wakeOnWol(mac, cb) {
       ipcRenderer.invoke("broadcastWol", mac).then((ok) => cb && cb(ok));
     },
